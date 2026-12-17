@@ -103,3 +103,4 @@ Tests cover thresholds, load escalation, missing forecasts, endpoints and mileag
 - Open-Meteo forecast: https://open-meteo.com/en/docs
 - Leaflet: https://leafletjs.com/
 - US Atlas: https://github.com/topojson/us-atlas
+# weather-aware
