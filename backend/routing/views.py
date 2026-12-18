@@ -15,7 +15,7 @@ def cors(request,response):
         response["Access-Control-Allow-Headers"]="Content-Type"
     return response
 
-def health(request):return cors(request,JsonResponse({"status":"ok","liveConfigured":bool(os.environ.get("HERE_API_KEY"))}))
+def health(request):return cors(request,JsonResponse({"status":"ok","liveConfigured":bool(os.environ.get("TOMTOM_API_KEY"))}))
 
 @csrf_exempt
 def analyze(request):
@@ -43,7 +43,10 @@ def analyze(request):
                     lat=round(p["lat"]+offset,1);lon=round(p["lon"],1)
                     if -89<lat<89 and -180<=lon<=180:grid[(lat,lon)]={"lat":lat,"lon":lon}
             routes.append(dict(id=r["id"],name=r["name"],via=r["via"],path=path,checkpoints=points,distance=distance,duration=duration))
-        forecasts=fetch_forecasts([p for r in routes for p in r["checkpoints"]]+list(grid.values()))
+        last_eta=max((datetime.fromisoformat(p["eta"]) for r in routes for p in r["checkpoints"]),default=departure)
+        horizon=max(last_eta,departure+timedelta(hours=48))
+        forecast_days=max(3,min(16,(horizon.astimezone(timezone.utc).date()-now.date()).days+2))
+        forecasts=fetch_forecasts([p for r in routes for p in r["checkpoints"]]+list(grid.values()),forecast_days=forecast_days)
         def weather(p,t):
             w=at_time(forecasts.get(point_key(p["lat"],p["lon"]),{}),t)
             return dict(w,risk=int(classify(w["wind"],w["rain"],w["snow"],load)))
@@ -53,7 +56,7 @@ def analyze(request):
         # Slider anchored to departure time; whole corridor uses the same forecast hour.
         corridor=[dict(p,hours=[weather(p,departure+timedelta(hours=h)) for h in range(49)]) for p in grid.values()]
         warnings=["Truck routing uses general truck restrictions; actual vehicle dimensions, gross weight and axle limits are not supplied. Forecast and route risk are estimates."]
-        if len(routes)<3:warnings.append("HERE returned fewer than three distinct alternatives; all available routes are shown.")
+        if len(routes)<3:warnings.append("TomTom returned fewer than three distinct alternatives; all available routes are shown.")
         if any(r["riskMiles"][5]>0 for r in routes):warnings.append("Some forecasts are unavailable. Affected routes are excluded from recommendation.")
         return reply(dict(routes=routes,recommendedId=recommend(routes),corridor=corridor,forecastStart=departure.isoformat(),mode="live",warnings=warnings))
     except (ValueError,KeyError,TypeError,AttributeError,OverflowError) as exc:return reply({"error":str(exc) or "Invalid trip input"},400)

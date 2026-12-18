@@ -7,7 +7,7 @@ services:
     startCommand: gunicorn routeguard.wsgi:application --workers 2 --threads 4 --timeout 120 --bind 0.0.0.0:$PORT
     healthCheckPath: /api/health/
     envVars:
-      - key: HERE_API_KEY
+      - key: TOMTOM_API_KEY
         sync: false
       - key: DJANGO_SECRET_KEY
         generateValue: true

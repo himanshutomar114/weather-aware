@@ -1,7 +1,8 @@
-import unittest
-from datetime import datetime,timezone
+import unittest,os
+from datetime import datetime,timezone,timedelta
+from unittest.mock import patch
 from .engine import *
-from .providers import decode_polyline,at_time
+from .providers import geocode,truck_routes,at_time,ProviderError
 class EngineTests(unittest.TestCase):
     def test_thresholds(self):
         for wind,load,expected in [(24.99,0,0),(25,0,1),(35,40000,2),(35,40001,3),(45,30000,3),(45,30001,4),(55,0,4)]:
@@ -23,8 +24,30 @@ class EngineTests(unittest.TestCase):
         def r(id,s,h,a,d,b=False):return dict(id=id,riskMiles=[0,0,h,s,0,0],averageRisk=a,duration=d,blocked=b)
         self.assertEqual(recommend([r("a",1,0,0,1),r("b",0,50,2,4),r("c",0,0,0,1,True)]),"b")
         self.assertIsNone(recommend([r("c",0,0,0,1,True)]))
-    def test_polyline(self):
-        self.assertEqual(decode_polyline("BFoz5xJ67i1B1B7PzIhaxL7Y"),[[50.10228,8.69821],[50.10201,8.69567],[50.10063,8.6915],[50.09878,8.68752]])
+    @patch.dict(os.environ,{"TOMTOM_API_KEY":"test-key"},clear=False)
+    @patch("routing.providers.get_json")
+    def test_tomtom_adapters(self,mock_get):
+        dep=datetime.now(timezone.utc).replace(microsecond=0)+timedelta(hours=2)
+        mock_get.side_effect=[
+            {"results":[{"position":{"lat":41.88,"lon":-87.63}}]},
+            {"results":[{"position":{"lat":39.74,"lon":-104.99}}]},
+            {"routes":[{"legs":[{"summary":{"lengthInMeters":160934.4,"travelTimeInSeconds":5400},"points":[{"latitude":41.88,"longitude":-87.63},{"latitude":39.74,"longitude":-104.99}]}]}]},
+        ]
+        routes=truck_routes("Chicago, IL","Denver, CO",dep)
+        self.assertEqual(len(routes),1)
+        self.assertEqual(routes[0]["via"],"TomTom truck routing")
+        self.assertAlmostEqual(routes[0]["sections"][0]["distance"],100.0)
+        self.assertEqual(routes[0]["sections"][0]["duration"],5400)
+        self.assertEqual(routes[0]["sections"][0]["path"],[[41.88,-87.63],[39.74,-104.99]])
+        route_call=mock_get.call_args_list[2]
+        self.assertIn("41.88,-87.63:39.74,-104.99",route_call[0][0])
+        self.assertEqual(route_call[0][1]["travelMode"],"truck")
+        self.assertEqual(route_call[0][1]["maxAlternatives"],2)
+        self.assertEqual(route_call[0][1]["departAt"],dep.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    @patch.dict(os.environ,{"TOMTOM_API_KEY":""},clear=False)
+    def test_missing_tomtom_key(self):
+        with self.assertRaises(ProviderError):
+            geocode("Chicago, IL")
     def test_forecast_units(self):
         series={"time":["2026-12-17T01:00"],"wind_speed_10m":[25],"rain":[25.4],"snowfall":[2.54]}
         self.assertEqual(at_time(series,"2026-12-17T01:05:00+00:00"),{"wind":25,"rain":1,"snow":1})
@@ -42,7 +65,7 @@ class ApiTests(SimpleTestCase):
         dep=datetime.now(timezone.utc).replace(minute=0,second=0,microsecond=0)+timedelta(hours=2)
         routes.return_value=[{"id":f"r{i}","name":f"Route {i}","via":"fixture","sections":[{"path":[[40+i*.05,-90],[40+i*.05,-89.5]],"distance":30,"duration":3600}]} for i in range(1,4)]
         dates=[(dep+timedelta(hours=i)).strftime("%Y-%m-%dT%H:%M") for i in range(49)]
-        def fixture(points):
+        def fixture(points,**_):
             return {point_key(p["lat"],p["lon"]):{"time":dates,"wind_speed_10m":[20]*49,"rain":[0]*49,"snowfall":[0]*49} for p in points}
         weather.side_effect=fixture
         response=self.client.post("/api/routes/analyze/",data=json.dumps({"origin":"Chicago","destination":"Denver","departure":dep.isoformat(),"load":35000,"interval":25}),content_type="application/json")

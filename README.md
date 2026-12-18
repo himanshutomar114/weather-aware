@@ -20,7 +20,7 @@ cd backend
 python -m venv .venv
 source .venv/bin/activate # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-export HERE_API_KEY=your_here_key
+export TOMTOM_API_KEY=your_tomtom_key
 export DJANGO_SECRET_KEY=your_random_secret
 export DJANGO_DEBUG=1
 python manage.py runserver 127.0.0.1:8000
@@ -32,7 +32,7 @@ The Vite dev server proxies /api to port 8000. In the UI, open **Data source**, 
 
 | Variable | Usage |
 |---|---|
-| HERE_API_KEY | Required for live HERE geocoding and truck routing |
+| TOMTOM_API_KEY | Required for live TomTom geocoding and truck routing |
 | DJANGO_SECRET_KEY | Strong secret for production |
 | DJANGO_DEBUG | 0 in production |
 | ALLOWED_HOSTS | Comma-separated Django hostnames |
@@ -41,13 +41,13 @@ The Vite dev server proxies /api to port 8000. In the UI, open **Data source**, 
 
 - Frontend: `npm ci && npm run build` → deploy dist/ to a static host.
 - Backend: deploy backend/ to a Python-capable host such as Render, using build command `pip install -r requirements.txt` and start command `gunicorn routeguard.wsgi:application --workers 2 --threads 4 --timeout 120 --bind 0.0.0.0:$PORT`. Set the environment variables above; permit the exact deployed frontend origin in CORS. The supplied render.yaml is an optional deployment blueprint.
-- Hosted static preview is **demo mode** unless a separately hosted Django API is configured; the static host cannot execute Python. Do not put HERE API keys into frontend code.
+- Hosted static preview is **demo mode** unless a separately hosted Django API is configured; the static host cannot execute Python. Do not put TomTom API keys into frontend code.
 - The demo basemap bundles simplified US Census state boundaries and selected city labels; live mode requests OpenStreetMap tiles. Production-scale map use needs a suitable tile provider and quota/usage compliance.
 - The live API is stateless and read-only. Before exposing it on the public internet, enforce request rate limits at the reverse proxy or gateway and monitor provider usage.
 
 ## API contract
 
-`GET /api/health/` reports whether a HERE key is configured.
+`GET /api/health/` reports whether a TomTom key is configured.
 
 `POST /api/routes/analyze/` JSON:
 
@@ -59,9 +59,9 @@ Returns `routes` with path [lat, lon] arrays, distance in miles, duration in sec
 
 ## Implementation
 
-- **Routing:** HERE Geocoding v1 plus Routing v8, transportMode=truck, alternatives=2, return=polyline,summary. Decode Flexible Polyline and use API section distance/duration. HERE may return fewer distinct routes; never duplicate routes to make up the requested count.
+- **Routing:** TomTom Search Geocoding v2 plus Routing v1 (`calculateRoute`), `travelMode=truck`, `routeType=fastest`, `maxAlternatives=2`. Uses API leg `points` coordinates and `summary` distance/duration. TomTom may return fewer distinct routes; never duplicate routes to make up the requested count.
 - **Sampling:** use haversine cumulative segment distance to interpolate the exact interval in each route section, scaled to provider section mileage. Include origin/destination and the final partial segment. ETA interpolates section duration by fraction traveled, not traffic spans or mandated rest breaks.
-- **Weather:** Open-Meteo hourly wind (mph), rain (mm → inches), snowfall depth (cm → inches). At each checkpoint select the nearest forecast hour in UTC. Batch up to 35 locations concurrently, dedupe rounded coordinates, cache provider responses for 5–15 min (geocodes 24h). Corridor samples use coarser intervals with lateral offsets to limit provider calls. Slider uses already-fetched forecasts, never sends a request per movement.
+- **Weather:** Open-Meteo hourly wind (mph), rain (mm → inches), snowfall depth (cm → inches). At each checkpoint select the nearest forecast hour in UTC. Batch up to 80 uncached locations concurrently, dedupe rounded coordinates, cache provider responses and per-location forecasts for 5–15 min (geocodes 24h). Corridor samples use coarser intervals with lateral offsets to limit provider calls. Slider uses already-fetched forecasts, never sends a request per movement.
 - **Risk:** 0–4 as specified; max of weather conditions; overlapping rain/snow boundaries assigned to higher risk except strict No Travel cutoffs. Strict load escalation above 30,000/40,000 lb. Unknown risk (5) for missing forecasts. Each interval is classified conservatively using the worse of its endpoints. Average is distance-weighted. No Travel and Unknown routes are excluded.
 - **Recommendation:** minimum tuple (Severe miles, High miles, average risk, duration). If none is eligible, return null rather than suggesting an unsafe route.
 - **Map:** Leaflet renders distinct route paths, weather-risk checkpoint circles and corridor heat overlay. Heatmap shows selected forecast time, while checkpoint risks are based on ETA. Heat overlay is a smoothed qualitative sampled visualization, not a meteorological interpolation product.
@@ -76,11 +76,11 @@ python manage.py check
 python manage.py test routing -v 2
 ```
 
-Tests cover thresholds, load escalation, missing forecasts, endpoints and mileage conservation, lexicographic priority, Flexible Polyline decoding and forecast unit conversion. Provider adapters can be exercised in live mode after adding a valid key. No live provider credentials included.
+Tests cover thresholds, load escalation, missing forecasts, endpoints and mileage conservation, lexicographic priority, TomTom route/geocoding adapter parsing and forecast unit conversion. Provider adapters can be exercised in live mode after adding a valid key. No live provider credentials included.
 
 ## Limitations / safety
 
-- The provided load is **cargo load**, not vehicle gross mass, so it only changes the assessment risk rules; vehicle size/axle restrictions are not modeled. HERE applies general truck access restrictions.
+- The provided load is **cargo load**, not vehicle gross mass, so it only changes the assessment risk rules; vehicle size/axle restrictions are not modeled. TomTom applies general truck access restrictions.
 - No Travel is a safety exclusion and missing forecasts are not treated as safe. Thresholds are the assessment's simplified rules, not official driving safety guidance.
 - Supports trips up to 3,400 mi and departures within 13 days of current time, constrained by weather forecast horizon and request size.
 - Demo path distances are illustrative; sample forecast evolves relative to trip departure and is deterministic, not historical or live.
@@ -98,8 +98,8 @@ Tests cover thresholds, load escalation, missing forecasts, endpoints and mileag
 
 ## Provider docs
 
-- HERE Routing API v8: https://docs.here.com/routing/docs/routing-v8-intro
-- HERE truck routing: https://docs.here.com/routing/docs/routing-v8-truck-routing
+- TomTom Routing API v1: https://developer.tomtom.com/routing-api/documentation
+- TomTom Search / Geocoding API v2: https://developer.tomtom.com/search-api/documentation
 - Open-Meteo forecast: https://open-meteo.com/en/docs
 - Leaflet: https://leafletjs.com/
 - US Atlas: https://github.com/topojson/us-atlas
