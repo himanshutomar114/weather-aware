@@ -6,9 +6,9 @@ from .providers import truck_routes,fetch_forecasts,point_key,at_time,ProviderEr
 import json,os
 
 def cors(request,response):
-    allowed=os.environ.get("CORS_ALLOWED_ORIGINS","http://localhost:5173,http://127.0.0.1:5173").split(",")
+    allowed=[o.strip().rstrip("/") for o in os.environ.get("CORS_ALLOWED_ORIGINS","http://localhost:5173,http://127.0.0.1:5173").split(",") if o.strip()]
     origin=request.headers.get("Origin")
-    if origin and origin in allowed:
+    if origin and origin.rstrip("/") in allowed:
         response["Access-Control-Allow-Origin"]=origin
         response["Vary"]="Origin"
         response["Access-Control-Allow-Methods"]="POST, GET, OPTIONS"
@@ -42,6 +42,9 @@ def analyze(request):
                 for offset in (-.35,0,.35):
                     lat=round(p["lat"]+offset,1);lon=round(p["lon"],1)
                     if -89<lat<89 and -180<=lon<=180:grid[(lat,lon)]={"lat":lat,"lon":lon}
+            if len(path)>1200:
+                step=max(2,len(path)//1000)
+                path=path[::step]+([path[-1]] if (len(path)-1)%step else [])
             routes.append(dict(id=r["id"],name=r["name"],via=r["via"],path=path,checkpoints=points,distance=distance,duration=duration))
         last_eta=max((datetime.fromisoformat(p["eta"]) for r in routes for p in r["checkpoints"]),default=departure)
         horizon=max(last_eta,departure+timedelta(hours=48))
@@ -61,3 +64,4 @@ def analyze(request):
         return reply(dict(routes=routes,recommendedId=recommend(routes),corridor=corridor,forecastStart=departure.isoformat(),mode="live",warnings=warnings))
     except (ValueError,KeyError,TypeError,AttributeError,OverflowError) as exc:return reply({"error":str(exc) or "Invalid trip input"},400)
     except ProviderError as exc:return reply({"error":str(exc)},502)
+    except Exception:return reply({"error":"Unexpected server error analyzing routes."},500)

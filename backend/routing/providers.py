@@ -86,9 +86,16 @@ def truck_routes(origin,destination,departure):
         data=get_json(route_url,params,300,provider="TomTom")
     except ProviderError as exc:
         msg=str(exc)
+        if "NO_ROUTE_FOUND" in msg:
+            raise ValueError(f'No drivable truck route was found between "{origin}" and "{destination}". Check spelling or include city and state/country (e.g. "New York, NY").') from exc
         if "401" in msg or "403" in msg or "429" in msg:
             raise
-        data=get_json(route_url,{**params,"traffic":"false","maxAlternatives":1},300,provider="TomTom")
+        try:
+            data=get_json(route_url,{**params,"traffic":"false","maxAlternatives":1},300,provider="TomTom")
+        except ProviderError as fallback_exc:
+            if "NO_ROUTE_FOUND" in str(fallback_exc):
+                raise ValueError(f'No drivable truck route was found between "{origin}" and "{destination}". Check spelling or include city and state/country (e.g. "New York, NY").') from fallback_exc
+            raise
     routes=[]
     for i,r in enumerate(data.get("routes",[])[:3]):
         sections=[]
