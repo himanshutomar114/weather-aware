@@ -1,19 +1,12 @@
 # RouteGuard — Weather-Aware Truck Routing
 
-React + Django implementation of the Spotter AI full-stack assessment. The application compares up to three truck routes using forecast weather at estimated checkpoint arrival times, the specified load thresholds, and lexicographic route recommendation. It includes an interactive map, comparison cards, route summaries, checkpoint inspection, 49 hourly heatmap frames and an offline demo.
+React + Django implementation of the Spotter AI full-stack assessment. The application compares up to three truck routes using forecast weather at estimated checkpoint arrival times, the specified load thresholds, and lexicographic route recommendation. It includes an interactive map, comparison cards, route summaries, checkpoint inspection, and 49 hourly heatmap frames.
 
 ## Run locally
 
 Prerequisites: Node.js 20+ and Python 3.11+. Clone or extract this repository.
 
-```sh
-npm ci
-npm run dev
-```
-
-Open http://localhost:5173. Demo mode works without dependencies on routing/weather providers. Three named example trips use illustrative waypoint geometry and synthetic weather; **demo values are not real navigation or forecasts**.
-
-To enable real truck routing, run Django in a second terminal:
+Start the Django API backend:
 
 ```sh
 cd backend
@@ -26,7 +19,14 @@ export DJANGO_DEBUG=1
 python manage.py runserver 127.0.0.1:8000
 ```
 
-The Vite dev server proxies /api to port 8000. In the UI, open **Data source**, select **Live Django API**, leave the base URL empty, apply settings and analyze. The API key is only used on the server. For Windows, set environment variables using PowerShell or cmd rather than export.
+Then start the Vite frontend in a second terminal:
+
+```sh
+npm ci
+npm run dev
+```
+
+Open http://localhost:5173. The Vite dev server proxies `/api` to port 8000. For a separately hosted backend, click **Backend URL** in the header and enter its URL (or set `VITE_API_BASE` at build time). The API key is only used on the server. For Windows, set environment variables using PowerShell or cmd rather than export.
 
 ## Configuration and deployment
 
@@ -42,8 +42,8 @@ The Vite dev server proxies /api to port 8000. In the UI, open **Data source**, 
 
 - Frontend: `npm ci && npm run build` → deploy dist/ to a static host.
 - Backend: deploy backend/ to a Python-capable host such as Render, using build command `pip install -r requirements.txt` and start command `gunicorn routeguard.wsgi:application --workers 2 --threads 4 --timeout 120 --bind 0.0.0.0:$PORT`. Set the environment variables above; permit the exact deployed frontend origin in CORS. The supplied render.yaml is an optional deployment blueprint.
-- Hosted static preview is **demo mode** unless a separately hosted Django API is configured; the static host cannot execute Python. Do not put TomTom API keys into frontend code.
-- The demo basemap bundles simplified US Census state boundaries and selected city labels; live mode requests OpenStreetMap tiles. Production-scale map use needs a suitable tile provider and quota/usage compliance.
+- Configure `VITE_API_BASE` (or set **Backend URL** in the UI) to point the static frontend at your hosted Django API. Do not put TomTom API keys into frontend code.
+- The map bundles simplified US Census state boundaries and selected city labels along with OpenStreetMap tiles. Production-scale map use needs a suitable tile provider and quota/usage compliance.
 - The live API is stateless and read-only. Before exposing it on the public internet, enforce request rate limits at the reverse proxy or gateway and monitor provider usage.
 
 ## API contract
@@ -84,7 +84,6 @@ Tests cover thresholds, load escalation, missing forecasts, endpoints and mileag
 - The provided load is **cargo load**, not vehicle gross mass, so it only changes the assessment risk rules; vehicle size/axle restrictions are not modeled. TomTom applies general truck access restrictions.
 - No Travel is a safety exclusion and missing forecasts are not treated as safe. Thresholds are the assessment's simplified rules, not official driving safety guidance.
 - Supports trips up to 3,400 mi and departures within 13 days of current time, constrained by weather forecast horizon and request size.
-- Demo path distances are illustrative; sample forecast evolves relative to trip departure and is deterministic, not historical or live.
 - ETA uses constant speed per API section. Forecast risk does not model gusts, ice, visibility, traffic incidents, driver hours, road closures or weather alerts.
 - Real API calls require an API key, reachable services and appropriate provider terms/quotas. No live end-to-end provider test was possible without a key.
 
@@ -95,7 +94,7 @@ Tests cover thresholds, load escalation, missing forecasts, endpoints and mileag
 3. Click a checkpoint and describe ETA-matched forecast, risk and mileage.
 4. Play the 0–48h heat slider, toggle the map layers; change load and spacing, reanalyze.
 5. Explain React components, Django endpoints, provider adapters, caching and unit tests.
-6. Demonstrate live mode with your configured backend, then discuss limitations and safety assumptions.
+6. Demonstrate live route analysis with your configured backend, then discuss limitations and safety assumptions.
 
 ## Provider docs
 
