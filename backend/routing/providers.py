@@ -3,45 +3,64 @@ from urllib.parse import urlencode,quote
 from urllib.request import Request,urlopen
 from urllib.error import URLError,HTTPError
 from http.client import HTTPException
-from datetime import datetime,timezone
+from datetime import datetime,timezone,timedelta
 from concurrent.futures import ThreadPoolExecutor
 import gzip,hashlib,json,os,time
 from django.core.cache import cache
 
 class ProviderError(Exception): pass
 
-def get_json(url,params,ttl=900):
+def _error_detail(exc):
+    try:
+        raw=exc.read(4096)
+        if exc.headers and "gzip" in exc.headers.get("Content-Encoding","").lower():
+            raw=gzip.decompress(raw)
+        body=json.loads(raw)
+        if isinstance(body,dict):
+            if body.get("reason"):return str(body["reason"])
+            err=body.get("detailedError")
+            if isinstance(err,dict):return str(err.get("code") or err.get("message") or "")
+    except Exception:
+        pass
+    return ""
+
+def get_json(url,params,ttl=900,provider="Provider"):
     query=url+"?"+urlencode(params)
     key="api:"+hashlib.sha256(query.encode()).hexdigest()
     hit=cache.get(key)
     if hit is not None:return hit
     req=Request(query,headers={"Accept-Encoding":"gzip"})
     data=None
-    for attempt in range(3):
+    for attempt in range(2):
         try:
-            with urlopen(req,timeout=45) as response:
+            with urlopen(req,timeout=25) as response:
                 raw=response.read()
                 if "gzip" in response.headers.get("Content-Encoding","").lower():
                     raw=gzip.decompress(raw)
                 data=json.loads(raw)
             break
         except HTTPError as exc:
+            detail=_error_detail(exc)
             if exc.code in (401,403):
-                raise ProviderError("Routing or weather provider rejected the API key or quota.") from exc
-            if exc.code in (429,502,503,504) and attempt<2:
+                raise ProviderError(f"{provider} rejected the API key or quota (HTTP {exc.code}).") from exc
+            if exc.code in (429,502,503,504) and attempt<1:
                 retry_after=exc.headers.get("Retry-After") if exc.headers else None
-                try:wait=float(retry_after) if retry_after else 2**(attempt+1)
-                except ValueError:wait=2**(attempt+1)
+                try:wait=float(retry_after) if retry_after else 2.0
+                except ValueError:wait=2.0
                 time.sleep(min(max(wait,1.0),15.0))
                 continue
-            raise ProviderError("A routing or weather provider was unavailable. Try again later.") from exc
+            if exc.code==429:
+                raise ProviderError(f"{provider} rate limit exceeded (HTTP 429). Please wait a moment and try again.") from exc
+            suffix=f": {detail}" if detail else ""
+            raise ProviderError(f"{provider} returned HTTP {exc.code}{suffix}.") from exc
         except (URLError,HTTPException,OSError,TimeoutError,ValueError) as exc:
-            if attempt<2:
-                time.sleep(attempt+1)
+            if attempt<1:
+                time.sleep(1)
                 continue
-            raise ProviderError("A routing or weather provider was unavailable. Try again later.") from exc
+            raise ProviderError(f"{provider} connection failed ({type(exc).__name__}). Try again shortly.") from exc
     if isinstance(data,dict) and (data.get("error") or data.get("detailedError")):
-        raise ProviderError("A routing or weather provider rejected the request.")
+        msg=data.get("reason") or (data.get("detailedError") or {}).get("message") or "request rejected"
+        raise ProviderError(f"{provider} error: {msg}")
     cache.set(key,data,ttl)
     return data
 
@@ -51,7 +70,7 @@ def tomtom_key():
     return key
 
 def geocode(place):
-    data=get_json(f"https://api.tomtom.com/search/2/geocode/{quote(place,safe='')}.json",{"key":tomtom_key(),"limit":1},86400)
+    data=get_json(f"https://api.tomtom.com/search/2/geocode/{quote(place,safe='')}.json",{"key":tomtom_key(),"limit":1},86400,provider="TomTom")
     if not data.get("results"):raise ValueError("Location not found: "+place)
     p=data["results"][0]["position"]
     return f'{p["lat"]},{p["lon"]}'
@@ -60,8 +79,16 @@ def truck_routes(origin,destination,departure):
     orig=geocode(origin)
     dest=geocode(destination)
     now=datetime.now(timezone.utc)
-    depart_at="now" if departure<=now else departure.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    data=get_json(f"https://api.tomtom.com/routing/1/calculateRoute/{orig}:{dest}/json",{"key":tomtom_key(),"travelMode":"truck","routeType":"fastest","traffic":"true","maxAlternatives":2,"departAt":depart_at},300)
+    depart_at="now" if departure<=now+timedelta(minutes=2) else departure.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    route_url=f"https://api.tomtom.com/routing/1/calculateRoute/{orig}:{dest}/json"
+    params={"key":tomtom_key(),"travelMode":"truck","routeType":"fastest","traffic":"true","maxAlternatives":2,"departAt":depart_at}
+    try:
+        data=get_json(route_url,params,300,provider="TomTom")
+    except ProviderError as exc:
+        msg=str(exc)
+        if "401" in msg or "403" in msg or "429" in msg:
+            raise
+        data=get_json(route_url,{**params,"traffic":"false","maxAlternatives":1},300,provider="TomTom")
     routes=[]
     for i,r in enumerate(data.get("routes",[])[:3]):
         sections=[]
@@ -84,7 +111,7 @@ def fetch_forecasts(points,forecast_days=16):
         else:missing.append(k)
     if not missing:return result
     def batch(coords):
-        data=get_json("https://api.open-meteo.com/v1/forecast",{"latitude":",".join(str(x[0]) for x in coords),"longitude":",".join(str(x[1]) for x in coords),"hourly":"wind_speed_10m,rain,snowfall","wind_speed_unit":"mph","timezone":"GMT","forecast_days":forecast_days},900)
+        data=get_json("https://api.open-meteo.com/v1/forecast",{"latitude":",".join(str(x[0]) for x in coords),"longitude":",".join(str(x[1]) for x in coords),"hourly":"wind_speed_10m,rain,snowfall","wind_speed_unit":"mph","timezone":"GMT","forecast_days":forecast_days},900,provider="Open-Meteo")
         records=data if isinstance(data,list) else [data]
         if len(records)!=len(coords):raise ProviderError("Forecast provider returned incomplete data.")
         out={}
@@ -94,7 +121,7 @@ def fetch_forecasts(points,forecast_days=16):
             out[key]=hourly
         return out
     with ThreadPoolExecutor(max_workers=2) as executor:
-        for values in executor.map(batch,[missing[i:i+80] for i in range(0,len(missing),80)]): result.update(values)
+        for values in executor.map(batch,[missing[i:i+100] for i in range(0,len(missing),100)]): result.update(values)
     return result
 
 def at_time(series,when):
