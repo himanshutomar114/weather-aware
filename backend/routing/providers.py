@@ -4,7 +4,6 @@ from urllib.request import Request,urlopen
 from urllib.error import URLError,HTTPError
 from http.client import HTTPException
 from datetime import datetime,timezone,timedelta
-from concurrent.futures import ThreadPoolExecutor
 import gzip,hashlib,json,os,time
 from django.core.cache import cache
 
@@ -44,13 +43,16 @@ def get_json(url,params,ttl=900,provider="Provider"):
             if exc.code in (401,403):
                 raise ProviderError(f"{provider} rejected the API key or quota (HTTP {exc.code}).") from exc
             if exc.code in (429,502,503,504) and attempt<1:
+                if exc.code==429 and any(w in detail.lower() for w in ("hourly","daily","monthly")):
+                    raise ProviderError(f"{provider} rate limit exceeded (HTTP 429: {detail}).") from exc
                 retry_after=exc.headers.get("Retry-After") if exc.headers else None
                 try:wait=float(retry_after) if retry_after else 2.0
                 except ValueError:wait=2.0
                 time.sleep(min(max(wait,1.0),15.0))
                 continue
             if exc.code==429:
-                raise ProviderError(f"{provider} rate limit exceeded (HTTP 429). Please wait a moment and try again.") from exc
+                suffix=f": {detail}" if detail else ""
+                raise ProviderError(f"{provider} rate limit exceeded (HTTP 429{suffix}). Please wait a moment and try again.") from exc
             suffix=f": {detail}" if detail else ""
             raise ProviderError(f"{provider} returned HTTP {exc.code}{suffix}.") from exc
         except (URLError,HTTPException,OSError,TimeoutError,ValueError) as exc:
@@ -108,7 +110,7 @@ def truck_routes(origin,destination,departure):
     if not routes:raise ProviderError("No truck routes were returned for this trip.")
     return routes
 
-def point_key(lat,lon):return (round(lat,1),round(lon,1))
+def point_key(lat,lon):return (round(lat*4)/4,round(lon*4)/4)
 def fetch_forecasts(points,forecast_days=16):
     keys=list(dict.fromkeys(point_key(p["lat"],p["lon"]) for p in points))
     result={};missing=[]
@@ -127,8 +129,8 @@ def fetch_forecasts(points,forecast_days=16):
             cache.set(f"fc:{forecast_days}:{key[0]}:{key[1]}",hourly,900)
             out[key]=hourly
         return out
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        for values in executor.map(batch,[missing[i:i+100] for i in range(0,len(missing),100)]): result.update(values)
+    for i in range(0,len(missing),100):
+        result.update(batch(missing[i:i+100]))
     return result
 
 def at_time(series,when):

@@ -37,7 +37,7 @@ def analyze(request):
         routes=[];grid={}
         for r in truck_routes(origin,destination,departure):
             path,points,distance,duration=sample_sections(r["sections"],interval,departure)
-            _,coarse,_,_=sample_sections(r["sections"],max(95,distance/20),departure)
+            _,coarse,_,_=sample_sections(r["sections"],max(120,distance/15),departure)
             for p in coarse:
                 for offset in (-.35,0,.35):
                     lat=round(p["lat"]+offset,1);lon=round(p["lon"],1)
