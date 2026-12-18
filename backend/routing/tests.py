@@ -2,7 +2,7 @@ import unittest,os
 from datetime import datetime,timezone,timedelta
 from unittest.mock import patch
 from .engine import *
-from .providers import geocode,truck_routes,at_time,ProviderError
+from .providers import geocode,truck_routes,fetch_forecasts,parse_met_no,at_time,ProviderError
 class EngineTests(unittest.TestCase):
     def test_thresholds(self):
         for wind,load,expected in [(24.99,0,0),(25,0,1),(35,40000,2),(35,40001,3),(45,30000,3),(45,30001,4),(55,0,4)]:
@@ -51,6 +51,28 @@ class EngineTests(unittest.TestCase):
     def test_forecast_units(self):
         series={"time":["2026-12-17T01:00"],"wind_speed_10m":[25],"rain":[25.4],"snowfall":[2.54]}
         self.assertEqual(at_time(series,"2026-12-17T01:05:00+00:00"),{"wind":25,"rain":1,"snow":1})
+    def test_met_no_parser_and_fallback(self):
+        sample={"properties":{"timeseries":[
+            {"time":"2026-12-19T01:00:00Z","data":{"instant":{"details":{"wind_speed":11.176,"air_temperature":-2.0}},"next_1_hours":{"summary":{"symbol_code":"snow"},"details":{"precipitation_amount":2.54}}}},
+            {"time":"2026-12-22T00:00:00Z","data":{"instant":{"details":{"wind_speed":4.4704,"air_temperature":10.0}},"next_6_hours":{"summary":{"symbol_code":"lightrain"},"details":{"precipitation_amount":6.0}}}},
+        ]}}
+        parsed=parse_met_no(sample)
+        w1=at_time(parsed,"2026-12-19T01:00:00+00:00")
+        self.assertAlmostEqual(w1["wind"],25.0,places=2)
+        self.assertEqual(w1["rain"],0.0)
+        self.assertAlmostEqual(w1["snow"],1.0,places=2)
+        w6=at_time(parsed,"2026-12-22T03:00:00+00:00")
+        self.assertAlmostEqual(w6["wind"],10.0,places=2)
+        self.assertAlmostEqual(w6["rain"],1.0/25.4,places=4)
+        self.assertEqual(w6["snow"],0.0)
+        from django.core.cache import cache
+        cache.clear()
+        def side_effect(url,params,ttl=900,provider="Provider",headers=None):
+            if "open-meteo" in url:raise ProviderError("Open-Meteo rate limit exceeded (HTTP 429).")
+            return sample
+        with patch("routing.providers.get_json",side_effect=side_effect):
+            res=fetch_forecasts([{"lat":41.88,"lon":-87.63}],forecast_days=5)
+        self.assertAlmostEqual(at_time(res[(42.0,-87.75)],"2026-12-19T01:00:00+00:00")["wind"],25.0,places=2)
 
 from django.test import SimpleTestCase
 from unittest.mock import patch

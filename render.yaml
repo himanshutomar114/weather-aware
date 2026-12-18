@@ -9,6 +9,8 @@ services:
     envVars:
       - key: TOMTOM_API_KEY
         sync: false
+      - key: OPEN_METEO_API_KEY
+        sync: false
       - key: DJANGO_SECRET_KEY
         generateValue: true
       - key: ALLOWED_HOSTS

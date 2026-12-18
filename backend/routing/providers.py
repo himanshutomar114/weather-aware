@@ -1,11 +1,14 @@
-"""TomTom routing/geocoding and Open-Meteo hourly forecast adapters."""
+"""TomTom routing/geocoding and Open-Meteo / MET Norway hourly forecast adapters."""
 from urllib.parse import urlencode,quote
 from urllib.request import Request,urlopen
 from urllib.error import URLError,HTTPError
 from http.client import HTTPException
 from datetime import datetime,timezone,timedelta
+from concurrent.futures import ThreadPoolExecutor
 import gzip,hashlib,json,os,time
 from django.core.cache import cache
+
+MET_NO_UA="RouteGuard/1.0 (+https://github.com/himanshutomar114/weather-aware)"
 
 class ProviderError(Exception): pass
 
@@ -23,12 +26,14 @@ def _error_detail(exc):
         pass
     return ""
 
-def get_json(url,params,ttl=900,provider="Provider"):
+def get_json(url,params,ttl=900,provider="Provider",headers=None):
     query=url+"?"+urlencode(params)
     key="api:"+hashlib.sha256(query.encode()).hexdigest()
     hit=cache.get(key)
     if hit is not None:return hit
-    req=Request(query,headers={"Accept-Encoding":"gzip"})
+    req_headers={"Accept-Encoding":"gzip"}
+    if headers:req_headers.update(headers)
+    req=Request(query,headers=req_headers)
     data=None
     for attempt in range(2):
         try:
@@ -110,6 +115,72 @@ def truck_routes(origin,destination,departure):
     if not routes:raise ProviderError("No truck routes were returned for this trip.")
     return routes
 
+def _split_precip(precip_mm,symbol,temp_c):
+    if precip_mm is None:return (None,None)
+    sym=(symbol or "").lower()
+    if "snow" in sym:return (0.0,float(precip_mm))
+    if "sleet" in sym:return (precip_mm*0.5,precip_mm*0.5)
+    if precip_mm>0 and temp_c is not None and temp_c<=0.0 and "rain" not in sym:return (0.0,float(precip_mm))
+    return (float(precip_mm),0.0)
+
+def parse_met_no(data):
+    times=[];winds=[];rains=[];snows=[];seen=set()
+    for step in data.get("properties",{}).get("timeseries",[]):
+        t_raw=step.get("time")
+        if not t_raw:continue
+        dt=datetime.fromisoformat(t_raw.replace("Z","+00:00")).astimezone(timezone.utc)
+        details=step.get("data",{})
+        inst=details.get("instant",{}).get("details",{})
+        wind_ms=inst.get("wind_speed")
+        wind_mph=None if wind_ms is None else wind_ms*2.236936
+        temp_c=inst.get("air_temperature")
+        n1=details.get("next_1_hours");n6=details.get("next_6_hours")
+        if n1:
+            precip=n1.get("details",{}).get("precipitation_amount",0.0)
+            sym=n1.get("summary",{}).get("symbol_code","")
+            rain,snow=_split_precip(precip,sym,temp_c)
+            hours_list=[(dt,rain,snow)]
+        elif n6:
+            precip=n6.get("details",{}).get("precipitation_amount",0.0)
+            precip_hr=None if precip is None else precip/6.0
+            sym=n6.get("summary",{}).get("symbol_code","")
+            rain,snow=_split_precip(precip_hr,sym,temp_c)
+            hours_list=[(dt+timedelta(hours=h),rain,snow) for h in range(6)]
+        else:
+            hours_list=[(dt,0.0,0.0)]
+        for h_dt,rain,snow in hours_list:
+            key=h_dt.strftime("%Y-%m-%dT%H:%M")
+            if key in seen:continue
+            seen.add(key);times.append(key);winds.append(wind_mph);rains.append(rain);snows.append(snow)
+    return {"time":times,"wind_speed_10m":winds,"rain":rains,"snowfall":snows}
+
+def _fetch_met_no(missing,forecast_days):
+    cells=list(dict.fromkeys((round(lat*2)/2,round(lon*2)/2) for lat,lon in missing))
+    def one(cell):
+        ck=f"metno:{cell[0]}:{cell[1]}"
+        hit=cache.get(ck)
+        if hit is not None:return cell,hit,None
+        try:
+            data=get_json("https://api.met.no/weatherapi/locationforecast/2.0/compact",{"lat":cell[0],"lon":cell[1]},1800,provider="MET Norway",headers={"User-Agent":MET_NO_UA})
+            series=parse_met_no(data)
+            cache.set(ck,series,1800)
+            return cell,series,None
+        except ProviderError as exc:
+            return cell,{},exc
+    cell_data={};ok=0;last_err=None
+    with ThreadPoolExecutor(max_workers=10) as executor:
+        for cell,series,err in executor.map(one,cells):
+            cell_data[cell]=series
+            if err is None:ok+=1
+            else:last_err=err
+    if ok==0 and last_err is not None:raise last_err
+    out={}
+    for key in missing:
+        series=cell_data.get((round(key[0]*2)/2,round(key[1]*2)/2),{})
+        if series:cache.set(f"fc:{forecast_days}:{key[0]}:{key[1]}",series,900)
+        out[key]=series
+    return out
+
 def point_key(lat,lon):return (round(lat*4)/4,round(lon*4)/4)
 def fetch_forecasts(points,forecast_days=16):
     keys=list(dict.fromkeys(point_key(p["lat"],p["lon"]) for p in points))
@@ -119,8 +190,12 @@ def fetch_forecasts(points,forecast_days=16):
         if hit is not None:result[k]=hit
         else:missing.append(k)
     if not missing:return result
+    om_key=os.environ.get("OPEN_METEO_API_KEY")
+    om_url="https://customer-api.open-meteo.com/v1/forecast" if om_key else "https://api.open-meteo.com/v1/forecast"
     def batch(coords):
-        data=get_json("https://api.open-meteo.com/v1/forecast",{"latitude":",".join(str(x[0]) for x in coords),"longitude":",".join(str(x[1]) for x in coords),"hourly":"wind_speed_10m,rain,snowfall","wind_speed_unit":"mph","timezone":"GMT","forecast_days":forecast_days},900,provider="Open-Meteo")
+        params={"latitude":",".join(str(x[0]) for x in coords),"longitude":",".join(str(x[1]) for x in coords),"hourly":"wind_speed_10m,rain,snowfall","wind_speed_unit":"mph","timezone":"GMT","forecast_days":forecast_days}
+        if om_key:params["apikey"]=om_key
+        data=get_json(om_url,params,900,provider="Open-Meteo")
         records=data if isinstance(data,list) else [data]
         if len(records)!=len(coords):raise ProviderError("Forecast provider returned incomplete data.")
         out={}
@@ -129,8 +204,13 @@ def fetch_forecasts(points,forecast_days=16):
             cache.set(f"fc:{forecast_days}:{key[0]}:{key[1]}",hourly,900)
             out[key]=hourly
         return out
-    for i in range(0,len(missing),100):
-        result.update(batch(missing[i:i+100]))
+    try:
+        for i in range(0,len(missing),100):
+            result.update(batch(missing[i:i+100]))
+    except ProviderError:
+        still_missing=[k for k in missing if k not in result]
+        if still_missing:
+            result.update(_fetch_met_no(still_missing,forecast_days))
     return result
 
 def at_time(series,when):

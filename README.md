@@ -33,6 +33,7 @@ The Vite dev server proxies /api to port 8000. In the UI, open **Data source**, 
 | Variable | Usage |
 |---|---|
 | TOMTOM_API_KEY | Required for live TomTom geocoding and truck routing |
+| OPEN_METEO_API_KEY | Optional commercial Open-Meteo key (falls back to MET Norway on 429) |
 | DJANGO_SECRET_KEY | Strong secret for production |
 | DJANGO_DEBUG | 0 in production |
 | ALLOWED_HOSTS | Comma-separated Django hostnames |
@@ -61,7 +62,7 @@ Returns `routes` with path [lat, lon] arrays, distance in miles, duration in sec
 
 - **Routing:** TomTom Search Geocoding v2 plus Routing v1 (`calculateRoute`), `travelMode=truck`, `routeType=fastest`, `maxAlternatives=2`. Uses API leg `points` coordinates and `summary` distance/duration. TomTom may return fewer distinct routes; never duplicate routes to make up the requested count.
 - **Sampling:** use haversine cumulative segment distance to interpolate the exact interval in each route section, scaled to provider section mileage. Include origin/destination and the final partial segment. ETA interpolates section duration by fraction traveled, not traffic spans or mandated rest breaks.
-- **Weather:** Open-Meteo hourly wind (mph), rain (mm → inches), snowfall depth (cm → inches). At each checkpoint select the nearest forecast hour in UTC. Batch up to 100 uncached locations per request, dedupe 0.25° rounded coordinates, cache provider responses and per-location forecasts for 5–15 min (geocodes 24h). Corridor samples use coarser intervals with lateral offsets to limit provider calls. Slider uses already-fetched forecasts, never sends a request per movement.
+- **Weather:** Open-Meteo hourly wind (mph), rain (mm → inches), snowfall depth (cm → inches), with automatic fallback to MET Norway Locationforecast 2.0 (CC BY 4.0) if Open-Meteo hits rate limits or is unavailable (and optional `OPEN_METEO_API_KEY` support for customer-api.open-meteo.com). At each checkpoint select the nearest forecast hour in UTC. Batch up to 100 uncached locations per request, dedupe 0.25° rounded coordinates, cache provider responses and per-location forecasts for 5–30 min (geocodes 24h). Corridor samples use coarser intervals with lateral offsets to limit provider calls. Slider uses already-fetched forecasts, never sends a request per movement.
 - **Risk:** 0–4 as specified; max of weather conditions; overlapping rain/snow boundaries assigned to higher risk except strict No Travel cutoffs. Strict load escalation above 30,000/40,000 lb. Unknown risk (5) for missing forecasts. Each interval is classified conservatively using the worse of its endpoints. Average is distance-weighted. No Travel and Unknown routes are excluded.
 - **Recommendation:** minimum tuple (Severe miles, High miles, average risk, duration). If none is eligible, return null rather than suggesting an unsafe route.
 - **Map:** Leaflet renders distinct route paths, weather-risk checkpoint circles and corridor heat overlay. Heatmap shows selected forecast time, while checkpoint risks are based on ETA. Heat overlay is a smoothed qualitative sampled visualization, not a meteorological interpolation product.
@@ -101,6 +102,7 @@ Tests cover thresholds, load escalation, missing forecasts, endpoints and mileag
 - TomTom Routing API v1: https://developer.tomtom.com/routing-api/documentation
 - TomTom Search / Geocoding API v2: https://developer.tomtom.com/search-api/documentation
 - Open-Meteo forecast: https://open-meteo.com/en/docs
+- MET Norway Locationforecast 2.0: https://api.met.no/weatherapi/locationforecast/2.0/documentation
 - Leaflet: https://leafletjs.com/
 - US Atlas: https://github.com/topojson/us-atlas
 # weather-aware
