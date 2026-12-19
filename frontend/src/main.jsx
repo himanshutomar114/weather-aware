@@ -59,7 +59,7 @@ function MapPanel({data,selected,onSelect,hour,heat,checkpoints,onCheckpoint,act
   if(!ready||!data)return;
   let group=heatLayer.current;group.clearLayers();if(!heat)return;
   const renderer=heatRenderer.current;
-  data.corridor.forEach(p=>{let w=p.hours[hour];if(!w||w.risk===5||w.risk===0)return;const c=COLORS[w.risk];for(const [radius,opacity] of [[65000,.025],[44000,.045],[24000,.10]])L.circle([p.lat,p.lon],{pane:'heat',renderer,radius,stroke:false,fillColor:c,fillOpacity:opacity,interactive:false}).addTo(group);});
+  data.corridor.forEach(p=>{let w=p.hours[hour];if(!w||w.risk===5)return;const c=COLORS[w.risk],rings=w.risk===0?[[65000,.035],[44000,.06],[24000,.10]]:[[65000,.055],[44000,.095],[24000,.17]];for(const [radius,opacity] of rings)L.circle([p.lat,p.lon],{pane:'heat',renderer,radius,stroke:false,fillColor:c,fillOpacity:opacity,interactive:false}).addTo(group);});
  },[ready,data,hour,heat]);
  useEffect(()=>{
   if(!ready||!data)return;
